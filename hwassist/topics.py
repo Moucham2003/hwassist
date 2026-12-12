@@ -7,9 +7,9 @@ from typing import List
 
 _I = re.I
 STRONG = (
-    ("get_memory_info", re.compile(r"\b(ram|memory|memories|dimms?|sodimms?|ddr[2-5]?|slots?)\b", _I)),
-    ("get_cpu_info", re.compile(r"\b(cpu|processor|cores?|threads?|ghz|clock speed|hyper-?threading)\b", _I)),
-    ("get_storage_info", re.compile(r"\b(ssd|nvme|hdd|sata|disks?|drives?|storage|partitions?|filesystems?|space)\b", _I)),
+    ("get_memory_info", re.compile(r"\b(ram|swap|memory|memories|dimms?|sodimms?|ddr[2-5]?|slots?)\b", _I)),
+    ("get_cpu_info", re.compile(r"\b(cpu|architecture|processor|cores?|threads?|cache|virtualization|ghz|clock speed|hyper-?threading)\b", _I)),
+    ("get_storage_info", re.compile(r"\b(ssd|nvme|nvme\d+n\d+|[sv]d[a-z]|mmcblk\d+|hdd|sata|disks?|drives?|storage|partitions?|filesystems?|space)\b", _I)),
     ("get_gpu_info", re.compile(r"\b(gpu|graphics|video card|nvidia|geforce|radeon|vram|igpu)\b", _I)),
     ("get_battery_info", re.compile(r"\b(battery|batteries|charging|charge level|cycle count)\b", _I)),
     (
@@ -33,12 +33,13 @@ PRONOUN = re.compile(r"\b(it|that|this|those|them|they)\b", _I)
 
 
 def detect_tools(question: str) -> List[str]:
+    question = re.sub(r"\b(?:video|graphics|gpu) (?:ram|memory)\b", "vram", question, flags=_I)
     found = [name for name, rx in STRONG if rx.search(question)]
     if found:
         return found
     if OVERVIEW.search(question):
         return ["get_hardware_overview"]
-    if UPGRADE.search(question):
+    if UPGRADE.search(question) and not is_follow_up(question):
         return ["get_memory_info"]
     if WEAK_SYSTEM.search(question):
         return ["get_system_info"]
@@ -46,7 +47,7 @@ def detect_tools(question: str) -> List[str]:
 
 
 def is_follow_up(question: str) -> bool:
-    return bool(FOLLOW_UP.search(question)) or (
+    return bool(FOLLOW_UP.search(question) or re.search(r"^(?:how much (?:more|is free)|how many are free|can I add more)\b", question, _I)) or (
         bool(PRONOUN.search(question)) and len(question.split()) <= 8
     )
 

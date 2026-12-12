@@ -41,6 +41,14 @@ def create_backend(
         backend = OpenAICompatBackend(host, model or "local", api_key)
     else:
         raise ValueError(f"unknown backend '{kind}'")
+    try:
+        parts = urlparse(host)
+        if (parts.scheme not in ("http", "https") or not parts.hostname
+                or parts.username is not None or parts.query or parts.fragment
+                or parts.port == 0 or any(ord(c) <= 32 or c == chr(92) for c in host)):
+            raise ValueError
+    except ValueError as exc:
+        raise LLMError("Invalid model server URL") from exc
     if not is_loopback(host) and not allow_remote:
         raise LLMError(
             f"{host} is not a local address; hardware data would leave this machine. "

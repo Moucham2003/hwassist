@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List
 
-from .base import LLMBackend, LLMError, LLMResponse, ToolCall
+from .base import LLMBackend, LLMError, LLMResponse, parse_message
 from .http import get_json, post_json
 
 DEFAULT_HOST = "http://127.0.0.1:11434"
@@ -35,7 +34,10 @@ def to_wire(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def list_models(host: str) -> List[str]:
     data = get_json(host.rstrip("/") + "/api/tags")
-    return [m.get("name", "") for m in (data or {}).get("models", [])]
+    models = (data or {}).get("models")
+    if not isinstance(models, list):
+        return []
+    return [m["name"] for m in models if isinstance(m, dict) and isinstance(m.get("name"), str)]
 
 
 class OllamaBackend(LLMBackend):
@@ -59,14 +61,4 @@ class OllamaBackend(LLMBackend):
         msg = data.get("message")
         if not isinstance(msg, dict):
             raise LLMError("unexpected response shape from Ollama")
-        calls = []
-        for i, c in enumerate(msg.get("tool_calls") or []):
-            fn = c.get("function", {})
-            args = fn.get("arguments") or {}
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except ValueError:
-                    args = {}
-            calls.append(ToolCall(name=fn.get("name", ""), arguments=args, id=f"call_{i}"))
-        return LLMResponse(content=msg.get("content") or "", tool_calls=calls)
+        return parse_message(msg)

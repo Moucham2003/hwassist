@@ -17,22 +17,16 @@ def validate_arguments(schema: Dict[str, Any], args: Any) -> Dict[str, Any]:
     Strict by design: unknown keys are rejected, types are checked, strings must match
     their declared pattern/enum. The error text is fed back to the model so it can retry.
     """
-    if args is None:
-        args = {}
     if not isinstance(args, dict):
         raise ValueError("arguments must be a JSON object")
     props = schema.get("properties", {})
     clean: Dict[str, Any] = {}
     for key, value in args.items():
-        if value is None:
-            continue
         if key not in props:
             raise ValueError(f"unexpected argument '{key}'")
         spec = props[key]
         kind = spec.get("type")
         if kind == "boolean":
-            if isinstance(value, str) and value.lower() in ("true", "false"):
-                value = value.lower() == "true"
             if not isinstance(value, bool):
                 raise ValueError(f"'{key}' must be a boolean")
         elif kind == "string":

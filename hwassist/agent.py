@@ -13,10 +13,10 @@ from .llm.rules import RuleBasedBackend
 from .prompts import NUDGE, UNGROUNDED, build_system_prompt
 from .registry import ToolRegistry
 from .render import render_answer
-from .topics import detect_tools
+from .topics import detect_tools, is_follow_up
 
 _NUM = re.compile(r"\d+(?:\.\d+)?")
-MAX_CALLS_PER_STEP = 4
+MAX_CALLS_PER_STEP = 7
 
 
 @dataclass
@@ -35,6 +35,7 @@ class AgentReply:
     invocations: List[ToolInvocation] = field(default_factory=list)
     backend: str = ""
     notes: List[str] = field(default_factory=list)
+    evidence: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 def unverified_numbers(answer: str, evidence: str) -> List[str]:
@@ -76,6 +77,10 @@ class Agent:
         self._history: List[List[Dict[str, Any]]] = []
         self._cache: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 
+    def refresh(self) -> None:
+        """Invalidate readings while retaining the conversational topic."""
+        self._cache.clear()
+
     def reset(self) -> None:
         self._history.clear()
         self._cache.clear()
@@ -109,24 +114,32 @@ class Agent:
 
     def _encode(self, result: Dict[str, Any]) -> str:
         text = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
-        if len(text) > self.max_tool_chars:
-            text = text[: self.max_tool_chars] + '..."(truncated)"'
-        return text
+        if len(text) <= self.max_tool_chars:
+            return text
+        # Never slice through a JSON token. Keep full evidence for local rendering.
+        return json.dumps({"ok": False, "error": "Result too large for model context. Local rendering only."})
 
-    @staticmethod
-    def _tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        return [m for m in messages if m["role"] == "tool"]
+    def _expected(self, question: str) -> List[str]:
+        names = detect_tools(question)
+        if not names and is_follow_up(question):
+            for previous in reversed(self._history):
+                names = detect_tools(previous[0]["content"]) or list(
+                    dict.fromkeys(m["name"] for m in previous if m["role"] == "tool")
+                )
+                if names:
+                    break
+        return names
 
-    # --------------------------------------------------------------------- public
     def ask(self, question: str) -> AgentReply:
-        turn: List[Dict[str, Any]] = [{"role": "user", "content": question}]
+        turn = [{"role": "user", "content": question}]
         log: List[ToolInvocation] = []
         notes: List[str] = []
+        results: Dict[str, Dict[str, Any]] = {}
         backend = self.backend
         schemas = self.registry.schemas()
-        had_evidence = bool(self._tool_messages(self._flat_history()))
+        expected = self._expected(question)
         nudged = False
-        final: Optional[str] = None
+        final = UNGROUNDED
 
         for _ in range(self.max_steps):
             context = [self._system()] + self._flat_history() + turn
@@ -135,59 +148,76 @@ class Agent:
             except LLMError as exc:
                 if backend is self.fallback:
                     raise
-                notes.append(f"Language model unavailable ({exc}); answered in deterministic mode.")
+                notes.append(f"Language model unavailable ({exc}). Using local rules.")
                 backend = self.fallback
+                if results:
+                    break
+                # Restart from the real question, never from an internal nudge.
+                turn = turn[:1]
                 continue
 
             if resp.tool_calls:
-                turn.append(
-                    {
-                        "role": "assistant",
-                        "content": resp.content or "",
-                        "tool_calls": [
-                            {"id": c.id or f"call_{i}", "name": c.name, "arguments": c.arguments}
-                            for i, c in enumerate(resp.tool_calls[:MAX_CALLS_PER_STEP])
-                        ],
-                    }
-                )
-                for i, call in enumerate(resp.tool_calls[:MAX_CALLS_PER_STEP]):
+                calls = resp.tool_calls[:MAX_CALLS_PER_STEP]
+                turn.append({
+                    "role": "assistant", "content": "",
+                    "tool_calls": [
+                        {"id": c.id or f"call_{i}", "name": c.name, "arguments": c.arguments}
+                        for i, c in enumerate(calls)
+                    ],
+                })
+                for i, call in enumerate(calls):
                     result = self._invoke(call, log)
-                    turn.append(
-                        {
-                            "role": "tool",
-                            "name": call.name,
-                            "tool_call_id": call.id or f"call_{i}",
-                            "content": self._encode(result),
-                        }
-                    )
+                    results[call.name] = result
+                    turn.append({
+                        "role": "tool", "name": call.name,
+                        "tool_call_id": call.id or f"call_{i}", "content": self._encode(result),
+                    })
+                if backend.deterministic:
+                    break
                 continue
 
-            text = (resp.content or "").strip()
-            grounded = had_evidence or bool(self._tool_messages(turn))
-            relevant = [t for t in detect_tools(question) if self.registry.capability(t).level != "unavailable"]
-            if not grounded and relevant:
-                if not nudged:
-                    nudged = True
-                    turn.append({"role": "assistant", "content": text})
-                    turn.append({"role": "user", "content": NUDGE})
-                    continue
-                final = UNGROUNDED
+            if backend.deterministic:
+                final = resp.content
                 break
-            final = text
+            if not results and not nudged and any(self.registry.capability(n).level != "unavailable" for n in expected):
+                nudged = True
+                turn.append({"role": "user", "content": NUDGE})
+                continue
+            if results:
+                # The model can order complete evidence blocks. Untrusted model prose
+                # cannot introduce new specifications or remove caveats.
+                try:
+                    order = json.loads(resp.content)["order"]
+                    if not isinstance(order, list) or sorted(order) != sorted(results):
+                        raise ValueError
+                    results = {name: results[name] for name in order}
+                except (ValueError, TypeError, KeyError, RecursionError):
+                    notes.append("Used the local renderer instead of unverified model text.")
             break
+        else:
+            notes.append("Tool step limit reached. Showing only the collected facts.")
 
-        if final is None:
-            results = {m["name"]: json.loads(m["content"]) for m in self._tool_messages(turn) if m["content"].startswith("{") and m["content"].endswith("}")}
+        missing = [name for name in expected if name not in results]
+        collected = bool(results)
+        if results:
+            if expected:
+                results = {k: v for k, v in results.items() if k in expected}
             final = render_answer(question, results) or UNGROUNDED
-            notes.append("The model did not finish within the step limit; showing the collected facts.")
-
-        if not backend.deterministic:
-            evidence = " ".join(m["content"] for m in self._tool_messages(self._flat_history() + turn))
-            bad = unverified_numbers(final, evidence)
-            if bad:
-                final += f"\n\n[unverified figures, not found in system data: {', '.join(bad)}]"
+        for name in missing:
+            cap = self.registry.capability(name)
+            component = name.removeprefix("get_").removesuffix("_info")
+            if cap.level == "unavailable":
+                reason = " ".join(cap.notes) or "Required tools unavailable."
+                message = f"I cannot read {component} information on this machine. {reason}"
+            else:
+                message = f"I have no verified system data for {component} on this turn."
+            if not backend.deterministic or collected:
+                final = (final + "\n" + message).strip()
 
         turn.append({"role": "assistant", "content": final})
         self._history.append(turn)
-        del self._history[: -self.max_history_turns]
-        return AgentReply(final, log, backend.name, notes)
+        if self.max_history_turns <= 0:
+            self._history.clear()
+        else:
+            del self._history[:-self.max_history_turns]
+        return AgentReply(final, log, backend.name, notes, results)

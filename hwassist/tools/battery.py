@@ -29,8 +29,11 @@ def _run(ex: Executor, args: Dict[str, Any]) -> ToolResult:
         if ex.read_file(f"{_BASE}/{name}/type") != "Battery":
             continue
         # Prefer energy_* (µWh); fall back to charge_* (µAh). Ratios are unit-agnostic.
-        full = _num(ex, name, "energy_full") or _num(ex, name, "charge_full")
-        design = _num(ex, name, "energy_full_design") or _num(ex, name, "charge_full_design")
+        full = _num(ex, name, "energy_full")
+        design = _num(ex, name, "energy_full_design")
+        if not full or not design:
+            full = _num(ex, name, "charge_full")
+            design = _num(ex, name, "charge_full_design")
         health = round(100 * full / design, 1) if full and design else None
         entry = {
             "name": name,
@@ -43,6 +46,8 @@ def _run(ex: Executor, args: Dict[str, Any]) -> ToolResult:
             "model": ex.read_file(f"{_BASE}/{name}/model_name"),
         }
         batteries.append(entry)
+        if entry["charge_percent"] is None:
+            result.unknown.append(f"{name}:charge_percent")
         if health is None:
             result.unknown.append(f"{name}:health_percent")
         if entry["cycle_count"] in (None, 0):
@@ -52,10 +57,11 @@ def _run(ex: Executor, args: Dict[str, Any]) -> ToolResult:
         result.data = {"present": False, "batteries": [], "summary": "no battery detected"}
         return result
     first = batteries[0]
+    charge = f"{first['charge_percent']}%" if first["charge_percent"] is not None else "charge unknown"
     result.data = {
         "present": True,
         "batteries": batteries,
-        "summary": f"{first['charge_percent']}% ({first['status']})"
+        "summary": f"{charge} ({first['status'] or 'status unknown'})"
         + (f", health {first['health_percent']}%" if first["health_percent"] else ""),
     }
     return result

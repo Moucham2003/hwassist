@@ -25,10 +25,12 @@ def _cpu(q: str, d: Dict[str, Any]) -> List[str]:
         line += f", boosting up to {d['max_ghz']} GHz"
     lines = [line + "."]
     caches = [f"{n} {d[k]}" for n, k in (("L1d", "l1d_cache"), ("L2", "l2_cache"), ("L3", "l3_cache")) if d.get(k)]
-    if caches and re.search(r"cache", q):
-        lines.append("Cache: " + ", ".join(caches) + ".")
-    if d.get("virtualization") and re.search(r"virtual|vm\b", q):
-        lines.append(f"Hardware virtualization: {d['virtualization']}.")
+    if "cache" in q:
+        lines.append("Cache: " + (", ".join(caches) or "unknown") + ".")
+    if "architecture" in q:
+        lines.append("Architecture: " + (d.get("architecture") or "unknown") + ".")
+    if re.search(r"virtual|vm\b", q):
+        lines.append("Hardware virtualization: " + (d.get("virtualization") or "unknown") + ".")
     return lines
 
 
@@ -38,6 +40,10 @@ def _memory(q: str, d: Dict[str, Any]) -> List[str]:
     wants_upgrade = re.search(r"\b(upgrade|add|more|expand|max|maximum|extra|increase|room|support)\b", q)
     if inst and slots:
         lines.append(f"You have {inst['total']} of RAM installed in {slots['used']} of {_plural(slots['total'], 'slot')}.")
+        if "slot" in q:
+            lines.append(f"Free slots: {slots['free']}.")
+            if d.get("empty_slots"):
+                lines.append("Empty locations: " + ", ".join(x or "unknown" for x in d["empty_slots"]) + ".")
         mods = [m for m in inst["modules"] if m.get("type")]
         if mods and not wants_upgrade:
             m = mods[0]
@@ -46,19 +52,22 @@ def _memory(q: str, d: Dict[str, Any]) -> List[str]:
         if wants_upgrade and up:
             if up["soldered_suspected"] and up["free_slots"] == 0:
                 lines.append("The memory appears to be soldered to the board, so it most likely cannot be upgraded.")
-            elif up["can_add_memory"] and up["largest_single_module_that_fits"]:
+            elif up["has_space_and_headroom"]:
                 lines.append(
-                    f"The firmware reports a maximum of {up['max_supported']}, so you can add up to {up['headroom']} more: "
-                    f"a single module of up to {up['largest_single_module_that_fits']} fits in the free slot."
+                    f"Firmware reports a {up['max_supported']} maximum and {up['free_slots']} free "
+                    f"slot(s). That leaves {up['headroom']} of total headroom."
                 )
-                if up.get("compatible_module"):
-                    lines.append(f"Buy compatible memory: {up['compatible_module']}.")
+                if up["example_module_within_headroom"]:
+                    lines.append(
+                        f"A {up['example_module_within_headroom']} module is within that total. "
+                        "Check the laptop specifications for per-slot support and compatibility."
+                    )
+                if up.get("existing_module"):
+                    lines.append(f"Existing memory: {up['existing_module']}.")
             elif up["free_slots"] == 0:
                 msg = "All memory slots are in use, so upgrading would mean replacing existing modules."
-                if up.get("replace_option_per_slot_ceiling"):
-                    msg += f" The firmware limit works out to at most {up['replace_option_per_slot_ceiling']} per slot."
                 lines.append(msg)
-            elif up["can_add_memory"] is None:
+            elif up["has_space_and_headroom"] is None:
                 lines.append("The firmware did not report a maximum capacity, so I cannot say how much more is supported.")
             else:
                 lines.append("The installed memory already meets the firmware-reported maximum.")
@@ -66,9 +75,11 @@ def _memory(q: str, d: Dict[str, Any]) -> List[str]:
         osv = d["os_visible"]
         lines.append(f"The operating system sees {osv['total']} of memory.")
         if wants_upgrade:
-            lines.append("I cannot tell how many slots exist or how much the board supports without dmidecode access.")
+            lines.append("I cannot confirm the slot count or upgrade limit from the available firmware data.")
     osv = d.get("os_visible", {})
-    if re.search(r"available|free|used|usage|using", q) and osv.get("available_now"):
+    if "swap" in q:
+        lines.append("Swap total: " + (osv.get("swap_total") or "unknown") + ".")
+    if re.search(r"available|free|used|usage|using", q) and "slot" not in q and osv.get("available_now"):
         lines.append(f"Right now {osv['available_now']} is available ({osv.get('used_now')} in use).")
     return lines
 
@@ -86,7 +97,12 @@ def _storage(q: str, d: Dict[str, Any]) -> List[str]:
         lines.append(kinds + ".")
     for x in disks:
         lines.append(f"- {x['name']}: {x.get('model') or 'unknown model'}, {x['size']}, {x['kind']}")
+        if "partition" in q:
+            for part in x["partitions"]:
+                lines.append(f"  {part['name']}: {part['size'] or 'size unknown'}, {part['filesystem'] or 'filesystem unknown'}")
     if re.search(r"space|free|full|left|used|usage|available", q):
+        if not d.get("filesystems"):
+            lines.append("Free space could not be determined from mounted filesystems.")
         for f in d.get("filesystems", []):
             lines.append(f"- {f['mount']}: {f['available']} free of {f['size']} ({f['percent_used']}% used)")
     return lines
@@ -99,7 +115,9 @@ def _gpu(q: str, d: Dict[str, Any]) -> List[str]:
     out = []
     for g in gpus:
         line = f"- {g['name']}"
-        extra = [x for x in (g.get("likely_type"), f"{g['vram']} VRAM" if g.get("vram") else None) if x]
+        extra = [x for x in (("likely " + g["likely_type"]) if g.get("likely_type") else None, f"{g['vram']} VRAM" if g.get("vram") else None) if x]
+        if "driver" in q:
+            extra.append("driver " + (g.get("driver_version") or "unknown"))
         out.append(line + (f" ({', '.join(extra)})" if extra else ""))
     return [f"Graphics hardware detected ({len(gpus)}):"] + out if len(gpus) > 1 else [out[0][2:] + "."]
 
@@ -109,7 +127,8 @@ def _battery(q: str, d: Dict[str, Any]) -> List[str]:
         return ["No battery was detected (this may be a desktop)."]
     lines = []
     for b in d["batteries"]:
-        line = f"{b['name']}: {b['charge_percent']}% and {str(b['status']).lower()}"
+        charge = f"{b['charge_percent']}%" if b["charge_percent"] is not None else "charge unknown"
+        line = f"{b['name']}: {charge}, {(b['status'] or 'status unknown').lower()}"
         if b.get("health_percent"):
             line += f"; holds {b['health_percent']}% of its design capacity"
         if b.get("cycle_count"):
@@ -124,8 +143,13 @@ def _system(q: str, d: Dict[str, Any]) -> List[str]:
     lines = []
     if model:
         lines.append(f"Machine: {model}" + (f" ({m['chassis']})" if m.get("chassis") else "") + ".")
+    if re.search(r"board|motherboard", q):
+        board = " ".join(x for x in (m.get("board_vendor"), m.get("board_name")) if x)
+        lines.append("Motherboard: " + (board or "unknown") + ".")
     if m.get("bios_version"):
         lines.append(f"BIOS/UEFI: {m.get('bios_vendor') or ''} {m['bios_version']}".strip() + (f" ({m['bios_date']})." if m.get("bios_date") else "."))
+    elif "bios" in q or "uefi" in q:
+        lines.append("Firmware version is unavailable.")
     if o.get("name"):
         lines.append(f"OS: {o['name']}" + (f", kernel {o['kernel']}." if o.get("kernel") else "."))
     return lines

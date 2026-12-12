@@ -17,12 +17,14 @@ def _run(ex: Executor, args: Dict[str, Any]) -> ToolResult:
     result = ToolResult()
     summary: Dict[str, Any] = {}
     for tool in _PARTS:
-        if tool.capability(ex).level == "unavailable":
+        key = tool.name.replace("get_", "").replace("_info", "")
+        cap = tool.capability(ex)
+        if cap.level == "unavailable":
+            summary[key] = "unavailable. " + " ".join(cap.notes)
             result.unknown.append(tool.name)
             continue
         sub = tool.run(ex, {})
         result.sources += [s for s in sub.sources if s not in result.sources]
-        key = tool.name.replace("get_", "").replace("_info", "")
         summary[key] = sub.data.get("summary") if sub.ok else f"unavailable: {sub.error}"
         result.warnings += [w for w in sub.warnings if w not in result.warnings]
         result.unknown += sub.unknown

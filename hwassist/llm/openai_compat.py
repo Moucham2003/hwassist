@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from .base import LLMBackend, LLMError, LLMResponse, ToolCall
+from .base import LLMBackend, LLMError, LLMResponse, parse_message
 from .http import post_json
 
 DEFAULT_HOST = "http://127.0.0.1:8080/v1"
@@ -54,12 +54,4 @@ class OpenAICompatBackend(LLMBackend):
             msg = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError):
             raise LLMError("unexpected response shape from model server")
-        calls = []
-        for i, c in enumerate(msg.get("tool_calls") or []):
-            fn = c.get("function", {})
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except ValueError:
-                args = {}
-            calls.append(ToolCall(name=fn.get("name", ""), arguments=args, id=c.get("id") or f"call_{i}"))
-        return LLMResponse(content=msg.get("content") or "", tool_calls=calls)
+        return parse_message(msg)

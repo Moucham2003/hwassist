@@ -99,11 +99,11 @@ class Executor:
             raise ToolUnavailable(f"{spec.binary} is not installed")
 
         argv = [binary, *spec.args]
+        if spec.privileged and not self.allow_sudo:
+            raise PrivilegeError("privileged commands are disabled (--no-sudo)")
         if spec.privileged and not self._is_root():
             if key in self._priv_denied:
                 raise PrivilegeError(self._priv_denied[key])
-            if not self.allow_sudo:
-                raise PrivilegeError("privileged commands are disabled (--no-sudo)")
             sudo = self.which("sudo")
             if sudo is None:
                 raise PrivilegeError("sudo is not installed")

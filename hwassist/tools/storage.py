@@ -54,6 +54,8 @@ def _run(ex: Executor, args: Dict[str, Any]) -> ToolResult:
     wanted = args.get("device")
     if wanted:
         disks = [d for d in disks if d["name"] == wanted]
+        mounts = {p["mountpoint"] for d in disks for p in d["partitions"] if p["mountpoint"]}
+        filesystems = [f for f in filesystems if f["mount"] in mounts or f["device"] == "/dev/" + wanted]
         if not disks:
             result.warnings.append(f"No physical disk named '{wanted}' was found.")
 

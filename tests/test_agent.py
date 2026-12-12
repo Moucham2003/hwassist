@@ -75,13 +75,14 @@ def test_nudge_recovers_when_model_then_calls_tool():
     assert "16 GB" in agent.ask("How much RAM do I have?").text
 
 
-def test_invented_numbers_are_flagged():
+def test_invented_numbers_are_excluded():
     backend = Scripted([
         LLMResponse(tool_calls=[ToolCall("get_memory_info", {}, "c")]),
         LLMResponse(content="You have 16 GB at 4800 MT/s."),
     ])
     reply = make_agent(backend)[0].ask("RAM?")
-    assert "unverified" in reply.text and "4800" in reply.text
+    assert "4800" not in reply.text and "16 GB" in reply.text
+    assert any("unverified" in note for note in reply.notes)
 
 
 def test_unverified_numbers_helper_tolerances():

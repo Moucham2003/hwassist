@@ -38,6 +38,8 @@ class RuleBasedBackend(LLMBackend):
             return LLMResponse(content=self._answer(messages))
 
         question = messages[-1]["content"]
+        if _COMMANDY.search(question) and re.search(r"^\s*(?:please |can you )?(?:sudo|rm|cat|chmod|chown|reboot|shutdown|install|delete|kill|execute|run)\b", question, re.I):
+            return LLMResponse(content=READ_ONLY)
         wanted = detect_tools(question)
         if not wanted and is_follow_up(question):
             wanted = self._previous_tools(messages[:-1])
@@ -48,11 +50,23 @@ class RuleBasedBackend(LLMBackend):
         if not wanted:
             names = ", ".join(m.replace("get_", "").replace("_info", "") for m in missing)
             return LLMResponse(content=f"I cannot read {names} information on this machine: the required system tools are unavailable.")
-        return LLMResponse(tool_calls=[ToolCall(name=w, arguments={}, id=f"rule_{i}") for i, w in enumerate(wanted)])
+        calls = []
+        for i, name in enumerate(wanted):
+            args = {}
+            if name == "get_memory_info" and re.search(r"slots?", question, re.I):
+                args["include_empty_slots"] = True
+            if name == "get_storage_info":
+                device = re.search(r"\b(?:nvme\d+n\d+|[sv]d[a-z]+|mmcblk\d+)\b", question.lower())
+                if device:
+                    args["device"] = device.group()
+            calls.append(ToolCall(name, args, f"rule_{i}"))
+        return LLMResponse(tool_calls=calls)
 
     @staticmethod
     def _previous_tools(history: List[Dict[str, Any]]) -> List[str]:
         for m in reversed(history):
+            if m["role"] == "user" and detect_tools(m["content"]):
+                return detect_tools(m["content"])
             if m["role"] == "assistant" and m.get("tool_calls"):
                 return [c["name"] for c in m["tool_calls"]]
         return []

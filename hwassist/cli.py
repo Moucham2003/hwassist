@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from dataclasses import asdict
 import os
 import platform
 import sys
@@ -26,6 +28,8 @@ Commands:
   /tools    show which tools are available on this machine
   /audit    show every command and file the assistant has touched this session
   /doctor   diagnostics: privileges, tools, language-model backend
+  /evidence show normalized JSON and sources for the last answer
+  /refresh  discard cached readings but keep the conversation
   /reset    forget the conversation and cached results
   /help     this message
   /quit     exit
@@ -50,6 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-sudo", action="store_true", help="never try privileged commands")
     p.add_argument("--doctor", action="store_true", help="print diagnostics and exit")
     p.add_argument("-v", "--verbose", action="store_true", help="show tool calls and their sources")
+    p.add_argument("--json", action="store_true", help="with -q, emit answer, tool trace and evidence as JSON")
     p.add_argument("--version", action="version", version=f"hwassist {__version__}")
     return p
 
@@ -59,9 +64,10 @@ def select_backend(args, say=print):
     if kind == "auto":
         host = args.host or OLLAMA_HOST
         model = args.model or DEFAULT_MODEL
+        candidate = create_backend("ollama", host, model, args.allow_remote)
         models = list_models(host)
-        if models and any(m == model or m.split(":")[0] == model.split(":")[0] for m in models):
-            return create_backend("ollama", host, model, args.allow_remote)
+        if model in models or (":" not in model and model + ":latest" in models):
+            return candidate
         if models:
             say(f"Ollama is running but model '{model}' is not installed (try: ollama pull {model}). Using offline rules mode.")
         else:
@@ -69,7 +75,7 @@ def select_backend(args, say=print):
         return RuleBasedBackend()
     return create_backend(
         kind, args.host, args.model, args.allow_remote,
-        api_key=os.environ.get("HWASSIST_API_KEY") or os.environ.get("OPENAI_API_KEY"),
+        api_key=os.environ.get("HWASSIST_API_KEY"),
     )
 
 
@@ -84,7 +90,7 @@ def doctor(registry: ToolRegistry, backend, executor: Executor) -> str:
     ]
     mem_cap = registry.capability("get_memory_info")
     if mem_cap.level != "full":
-        lines += ["", "Tip: for RAM slot and upgrade details run: sudo scripts/install-sudoers.sh"]
+        lines += ["", "Tip: for RAM slot and upgrade details run: sudo bash scripts/install-sudoers.sh"]
     return "\n".join(lines)
 
 
@@ -109,6 +115,7 @@ def repl(agent: Agent, executor: Executor, registry: ToolRegistry, backend, verb
     except ImportError:
         pass
     print(f"hwassist {__version__}: ask about this machine's hardware. Type /help for commands.")
+    reply = None
     while True:
         try:
             line = input(_style("you> ", "1")).strip()
@@ -127,7 +134,13 @@ def repl(agent: Agent, executor: Executor, registry: ToolRegistry, backend, verb
             _show_audit(executor)
         elif line == "/doctor":
             print(doctor(registry, backend, executor))
+        elif line == "/evidence":
+            print(json.dumps(asdict(reply), indent=2) if reply else "Ask a question first.")
+        elif line == "/refresh":
+            agent.refresh()
+            print("Cached readings cleared.")
         elif line == "/reset":
+            reply = None
             agent.reset()
             print("Conversation cleared.")
         elif line.startswith("/"):
@@ -145,17 +158,21 @@ def repl(agent: Agent, executor: Executor, registry: ToolRegistry, backend, verb
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.json and (not args.question or args.doctor):
+        print("--json requires -q without --doctor", file=sys.stderr)
+        return 2
     if not sys.platform.startswith("linux"):
         print("hwassist inspects Linux systems only.", file=sys.stderr)
         return 2
     if hasattr(os, "geteuid") and os.geteuid() == 0:
-        print("Warning: running as root is unnecessary and discouraged; see scripts/install-sudoers.sh.", file=sys.stderr)
+        print("Run hwassist as an ordinary user. Only the optional memory probe needs elevated access.", file=sys.stderr)
+        return 2
 
     executor = Executor(allow_sudo=not args.no_sudo)
     registry = ToolRegistry(executor)
     registry.discover()
     try:
-        backend = select_backend(args)
+        backend = select_backend(args, say=lambda message: print(message, file=sys.stderr))
     except LLMError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
@@ -171,6 +188,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         except LLMError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
+        if args.json:
+            print(json.dumps(asdict(reply), indent=2))
+            return 0
         print(reply.text)
         if args.verbose:
             _print_trace(reply)

@@ -35,12 +35,11 @@ def _capability(ex: Executor) -> Capability:
     try:
         ex.run("dmidecode_memory")
         return Capability("full")
-    except PrivilegeError:
+    except PrivilegeError as exc:
         return Capability(
             "degraded",
             [
-                "dmidecode needs root and no sudo rule is configured: slot count, maximum "
-                "capacity and module details cannot be determined (see scripts/install-sudoers.sh)."
+                f"dmidecode unavailable ({exc}). Slot count, maximum capacity and module details are unknown."
             ],
         )
     except HWAssistError as exc:
@@ -73,7 +72,7 @@ def _largest_standard(headroom_bytes: int) -> Optional[str]:
     return None
 
 
-def _module_to_buy(populated: List[Dict[str, Any]]) -> Optional[str]:
+def _existing_module(populated: List[Dict[str, Any]]) -> Optional[str]:
     if not populated:
         return None
     first = populated[0]
@@ -96,11 +95,7 @@ def _upgrade(
     soldered = any((d["form_factor"] or "").lower() in SOLDERED_FORM_FACTORS for d in populated)
     headroom: Optional[int] = None
     if max_bytes is not None:
-        headroom = max(max_bytes - installed, 0)
-        if max_bytes < installed:
-            result.warnings.append(
-                "Installed memory exceeds the firmware-reported maximum, so that maximum is unreliable."
-            )
+        headroom = max_bytes - installed
     if free == 0:
         can_add: Optional[bool] = False
     elif headroom is None:
@@ -108,19 +103,19 @@ def _upgrade(
     else:
         can_add = headroom > 0
     upgrade: Dict[str, Any] = {
-        "can_add_memory": can_add,
+        "has_space_and_headroom": can_add,
+        "per_slot_limit": None,
         "free_slots": free,
         "total_slots": total,
         "max_supported": human_bytes(max_bytes),
         "headroom": human_bytes(headroom),
-        "largest_single_module_that_fits": (
-            _largest_standard(headroom) if can_add and headroom is not None else None
+        "example_module_within_headroom": (
+            _largest_standard(headroom) if can_add and not soldered and headroom is not None else None
         ),
-        "compatible_module": _module_to_buy(populated),
+        "existing_module": _existing_module(populated) if not soldered else None,
         "soldered_suspected": soldered,
     }
-    if free == 0 and max_bytes and total:
-        upgrade["replace_option_per_slot_ceiling"] = human_bytes(max_bytes // total)
+    result.unknown.append("per_slot_capacity_limit")
     if soldered:
         result.warnings.append(
             "Some installed memory reports a soldered/unknown form factor; soldered memory "
@@ -189,12 +184,24 @@ def _run(ex: Executor, args: Dict[str, Any]) -> ToolResult:
     populated = [d for d in devices if d["populated"]]
     empty = [d for d in devices if d["populated"] is False]
     installed = sum(d["size_bytes"] or 0 for d in populated)
-    maxima = [
-        a["max_capacity_bytes"]
-        for a in dmi["arrays"]
-        if a["max_capacity_bytes"] and a["use"] in (None, "System Memory")
-    ]
-    max_bytes = sum(maxima) if maxima else None
+    arrays = dmi["arrays"]
+    declared = [a["slots_reported"] for a in arrays]
+    incomplete = (
+        not populated or len(populated) + len(empty) != len(devices)
+        or (declared and None not in declared and sum(declared) != len(devices))
+        or any(a["use"] not in (None, "System Memory") for a in arrays)
+    )
+    if incomplete:
+        result.warnings.append("Incomplete or inconsistent firmware memory records. Upgrade limits are unknown.")
+        result.unknown.extend(["installed_capacity", "total_slots", "free_slots", "max_supported_capacity"])
+        data["summary"] = f"{data['os_visible']['total']} visible to the OS"
+        result.data = data
+        return result
+    maxima = [a["max_capacity_bytes"] for a in arrays]
+    max_bytes = sum(maxima) if maxima and all(maxima) else None
+    if max_bytes is not None and max_bytes < installed:
+        result.warnings.append("Firmware maximum is below installed capacity. Ignoring that limit.")
+        max_bytes = None
     if max_bytes is None:
         result.unknown.append("max_supported_capacity")
     else:

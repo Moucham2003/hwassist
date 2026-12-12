@@ -15,9 +15,9 @@ def test_memory_upgrade_matches_the_spec_example():
     assert d["installed"]["total"] == "16 GB"
     assert d["slots"] == {"total": 2, "used": 1, "free": 1}
     up = d["upgrade"]
-    assert up["can_add_memory"] is True and up["max_supported"] == "64 GB"
-    assert up["headroom"] == "48 GB" and up["largest_single_module_that_fits"] == "32 GB"
-    assert up["compatible_module"].startswith("DDR4 SODIMM")
+    assert up["has_space_and_headroom"] is True and up["max_supported"] == "64 GB"
+    assert up["headroom"] == "48 GB" and up["example_module_within_headroom"] == "32 GB"
+    assert up["existing_module"].startswith("DDR4 SODIMM")
     assert any("firmware" in w for w in r.warnings)
 
 
@@ -33,7 +33,7 @@ def test_soldered_memory_is_not_reported_as_upgradable():
     cmds = default_commands()
     cmds["dmidecode_memory"] = fixture("dmidecode_soldered.txt")
     up = call(FakeExecutor(commands=cmds), "get_memory_info").data["upgrade"]
-    assert up["soldered_suspected"] is True and up["can_add_memory"] is False
+    assert up["soldered_suspected"] is True and up["has_space_and_headroom"] is False
 
 
 def test_memory_falls_back_to_meminfo_when_free_missing():

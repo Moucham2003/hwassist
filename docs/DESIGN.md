@@ -10,7 +10,7 @@
 | `$PATH` hijack | Binaries are resolved from fixed system directories. The child environment is fixed. |
 | Privilege escalation | The assistant runs unprivileged. One scoped sudoers rule covers `dmidecode -t memory`. `sudo -n` never prompts. |
 | Prompt injection via device strings | Firmware/device strings are sanitised and length-capped; the system prompt marks tool output as data. Tools cannot change anything, which limits impact. |
-| Hallucinated specifications | Tool-first rule with enforcement, code-computed derived values, numeric verification of the final answer, explicit `unknown` lists. |
+| Hallucinated specifications | Tool-first rule with enforcement, code-computed derived values, local rendering of complete evidence blocks, explicit `unknown` lists. |
 | Data exfiltration | Loopback-only model hosts by default; no telemetry; no network access in any tool. |
 
 ## Why not let the model call `run_command(...)`?
@@ -25,4 +25,4 @@ It makes the project useful with zero setup, provides a no-hallucination fallbac
 
 - Small tool surface (seven tools) instead of an open-ended inspector: less flexible, much easier to audit.
 - `dmidecode` is invoked through sudo rather than a long-running privileged daemon: simpler to install and review; a daemon would suit a packaged desktop application.
-- The number check is a heuristic (tolerance, small integers ignored); it flags likely inventions but cannot prove correctness.
+- Local templates constrain phrasing. The model orders complete results and cannot append free-form specifications. The renderer can still be wrong if the source or parser is wrong.

@@ -1,0 +1,3 @@
+Filesystem        1-blocks        Used   Available Capacity Mounted on
+/dev/nvme0n1p2 502392102912 213120000000 263700000000      45% /
+/dev/nvme0n1p1    535801856     6291456    529510400       2% /boot/efi

@@ -1,0 +1,5 @@
+{"blockdevices": [
+  {"name":"sda","kname":"sda","size":"1000204886016","type":"disk","model":"ST1000LM035-1RK1","rota":"1","tran":"sata","rm":"0","fstype":null,"mountpoint":null,
+   "children":[{"name":"sda1","kname":"sda1","size":"1000203091968","type":"part","model":null,"rota":"1","tran":null,"rm":"0","fstype":"ext4","mountpoint":"/data"}]},
+  {"name":"sdb","kname":"sdb","size":"32010928128","type":"disk","model":"Flash Drive","rota":"1","tran":"usb","rm":"1","fstype":null,"mountpoint":null}
+]}

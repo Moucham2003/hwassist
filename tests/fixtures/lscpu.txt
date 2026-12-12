@@ -1,0 +1,24 @@
+Architecture:                       x86_64
+CPU op-mode(s):                     32-bit, 64-bit
+Address sizes:                      39 bits physical, 48 bits virtual
+Byte Order:                         Little Endian
+CPU(s):                             16
+On-line CPU(s) list:                0-15
+Vendor ID:                          GenuineIntel
+Model name:                         12th Gen Intel(R) Core(TM) i7-1255P
+CPU family:                         6
+Model:                              154
+Thread(s) per core:                 2
+Core(s) per socket:                 12
+Socket(s):                          1
+Stepping:                           3
+CPU max MHz:                        4700.0000
+CPU min MHz:                        400.0000
+BogoMIPS:                           5222.40
+Flags:                              fpu vme de pse tsc msr pae mce cx8 apic sep vmx aes avx avx2
+Virtualization:                     VT-x
+L1d cache:                          448 KiB (12 instances)
+L1i cache:                          640 KiB (12 instances)
+L2 cache:                           9 MiB (6 instances)
+L3 cache:                           18 MiB (1 instance)
+NUMA node(s):                       1
